@@ -28,6 +28,8 @@ let ordersUnsubscribe = null;
 let currentDepartmentCheckoutItem = null;
 let pendingVerificationEmail = '';
 let currentReviewContext = null;
+let isApplyingRouteState = false;
+let marketplaceInitialized = false;
 let myListingsState = {
     items: [],
     filter: 'all'
@@ -514,6 +516,146 @@ function syncSearchInputs(source) {
     }
     if (source === 'mobile' && el.globalSearch) {
         el.globalSearch.value = el.globalSearchMobile?.value || '';
+    }
+}
+
+function buildMarketplaceUrl(updates = {}, removeKeys = []) {
+    const url = new URL(window.location.href);
+    const params = url.searchParams;
+
+    removeKeys.forEach((key) => params.delete(key));
+    Object.entries(updates).forEach(([key, value]) => {
+        if (value === null || value === undefined || value === '') {
+            params.delete(key);
+        } else {
+            params.set(key, String(value));
+        }
+    });
+
+    const query = params.toString();
+    return `${url.pathname}${query ? `?${query}` : ''}${url.hash || ''}`;
+}
+
+function updateMarketplaceRoute(updates = {}, removeKeys = [], replace = false) {
+    if (isApplyingRouteState) return;
+    const nextUrl = buildMarketplaceUrl(updates, removeKeys);
+    const currentUrl = `${window.location.pathname}${window.location.search}${window.location.hash}`;
+    if (nextUrl === currentUrl) return;
+    window.history[replace ? 'replaceState' : 'pushState']({}, '', nextUrl);
+}
+
+function getRouteView() {
+    const params = new URLSearchParams(window.location.search);
+    return safeText(params.get('view')).trim().toLowerCase();
+}
+
+function syncBrowseRoute(replace = false) {
+    updateMarketplaceRoute({
+        mode: browseMode,
+        category: activeCategory === 'all' ? null : activeCategory
+    }, [], replace);
+}
+
+async function applyMarketplaceRouteFromUrl() {
+    if (isApplyingRouteState) return;
+    isApplyingRouteState = true;
+
+    try {
+        const params = new URLSearchParams(window.location.search);
+        const mode = safeText(params.get('mode')).trim().toLowerCase();
+        const category = safeText(params.get('category')).trim();
+        const view = safeText(params.get('view')).trim().toLowerCase();
+        const productId = safeText(params.get('product')).trim();
+        const chatId = safeText(params.get('chat')).trim();
+
+        if (mode === 'departments' || mode === 'marketplace') {
+            browseMode = mode;
+        }
+        activeCategory = category || 'all';
+
+        updateBrowseModeButtons();
+        document.querySelectorAll('.category-item').forEach((node) => {
+            const nodeCategory = safeText(node.getAttribute('data-category'), 'all');
+            const isActive = nodeCategory === activeCategory;
+            const label = node.querySelector('span');
+            const badge = node.querySelector('span:last-child');
+            node.classList.toggle('bg-white', isActive);
+            node.classList.toggle('dark:bg-white/5', isActive);
+            if (label) {
+                label.className = isActive
+                    ? 'text-[13px] font-black text-primary'
+                    : 'text-[13px] font-bold text-gray-600 dark:text-gray-400 group-hover:text-primary';
+            }
+            if (badge) {
+                badge.className = isActive
+                    ? (badge === el.totalCountBadge
+                        ? 'text-[10px] bg-primary/10 px-2 py-0.5 rounded-md text-primary font-bold'
+                        : 'dept-count text-[10px] bg-primary/10 px-2 py-0.5 rounded-md text-primary font-bold')
+                    : (badge === el.totalCountBadge
+                        ? 'text-[10px] bg-primary/10 px-2 py-0.5 rounded-md text-primary font-bold'
+                        : 'dept-count text-[10px] bg-gray-100 dark:bg-dark-bg px-2 py-0.5 rounded-md text-gray-400');
+            }
+        });
+        applyFilters();
+
+        if (!marketplaceInitialized && (view || productId)) {
+            return;
+        }
+
+        if (!view) {
+            closeSellerStorefront();
+            closeProductView();
+            closeAddListingView();
+            closeMyListingsView();
+            closeChatsView();
+            closeDepartmentOrdersView();
+            closeBuyRequestsView();
+            closeFavoritesView();
+            closeProfileView();
+            return;
+        }
+
+        if (view === 'favorites') {
+            await openFavoritesView();
+            return;
+        }
+        if (view === 'buy-requests') {
+            await openBuyRequestsView();
+            return;
+        }
+        if (view === 'chats') {
+            await openChatsView(chatId || undefined);
+            return;
+        }
+        if (view === 'orders') {
+            await openDepartmentOrdersView();
+            return;
+        }
+        if (view === 'profile') {
+            await openProfileView();
+            return;
+        }
+        if (view === 'add-listing') {
+            openAddListingView();
+            return;
+        }
+        if (view === 'my-listings') {
+            await openMyListingsView();
+            return;
+        }
+        if (view === 'product' && productId) {
+            const routeItem = allItemsData.find((item) => {
+                const itemId = safeText(item.id || item.productId);
+                const listingId = safeText(item.listingId || item.id);
+                return itemId === productId || listingId === productId;
+            });
+            if (routeItem) {
+                await openProductView(routeItem);
+            }
+            return;
+        }
+    } finally {
+        isApplyingRouteState = false;
     }
 }
 
@@ -1123,6 +1265,7 @@ async function initMarketplace() {
         allItemsData = Array.from(marketplaceMap.values());
         allItemsData = allItemsData.filter(isMarketplaceVisibleItem);
         allItemsData.sort((a, b) => (b.createdAt?.seconds || 0) - (a.createdAt?.seconds || 0));
+        marketplaceInitialized = true;
         updateDepartmentCounts();
         applyFilters();
     } catch (error) {
@@ -1364,6 +1507,10 @@ async function openProductView(item) {
     document.body.style.overflow = 'hidden';
     createIcons();
     await loadProductReviews(safeText(resolvedItem.listingId || resolvedItem.id || resolvedItem.productId));
+    updateMarketplaceRoute({
+        view: 'product',
+        product: safeText(resolvedItem.listingId || resolvedItem.id || resolvedItem.productId)
+    }, ['chat']);
 }
 
 function renderSellerStorefrontListings(items) {
@@ -1474,6 +1621,9 @@ function closeProductView() {
     resetDepartmentCheckoutForm();
     currentReviewContext = null;
     document.body.style.overflow = 'auto';
+    if (getRouteView() === 'product') {
+        updateMarketplaceRoute({ view: null, product: null }, ['chat']);
+    }
 }
 
 function openAddListingView() {
@@ -1487,11 +1637,15 @@ function openAddListingView() {
     el.addListingOverlay?.classList.remove('hidden');
     document.body.style.overflow = 'hidden';
     createIcons();
+    updateMarketplaceRoute({ view: 'add-listing' });
 }
 
 function closeAddListingView() {
     el.addListingOverlay?.classList.add('hidden');
     document.body.style.overflow = 'auto';
+    if (getRouteView() === 'add-listing') {
+        updateMarketplaceRoute({ view: null });
+    }
 }
 
 function setListingFormMode(mode) {
@@ -1521,11 +1675,15 @@ async function openMyListingsView() {
     }
     await loadMyListings();
     createIcons();
+    updateMarketplaceRoute({ view: 'my-listings' });
 }
 
 function closeMyListingsView() {
     el.myListingsOverlay?.classList.add('hidden');
     document.body.style.overflow = 'auto';
+    if (getRouteView() === 'my-listings') {
+        updateMarketplaceRoute({ view: null });
+    }
 }
 
 function updateListingPricePreview() {
@@ -2093,6 +2251,7 @@ async function openProfileView() {
         syncUserUI(user, userData);
         el.profileOverlay?.classList.remove('hidden');
         document.body.style.overflow = 'hidden';
+        updateMarketplaceRoute({ view: 'profile' });
     } catch (error) {
         console.error('Profile load error:', error);
         alert('Failed to open your profile.');
@@ -2102,6 +2261,9 @@ async function openProfileView() {
 function closeProfileView() {
     el.profileOverlay?.classList.add('hidden');
     document.body.style.overflow = 'auto';
+    if (getRouteView() === 'profile') {
+        updateMarketplaceRoute({ view: null });
+    }
 }
 
 async function openFavoritesView() {
@@ -2118,11 +2280,15 @@ async function openFavoritesView() {
     }
 
     await loadFavoritesList();
+    updateMarketplaceRoute({ view: 'favorites' });
 }
 
 function closeFavoritesView() {
     el.favoritesOverlay?.classList.add('hidden');
     document.body.style.overflow = 'auto';
+    if (getRouteView() === 'favorites') {
+        updateMarketplaceRoute({ view: null });
+    }
 }
 
 async function openBuyRequestsView() {
@@ -2140,11 +2306,15 @@ async function openBuyRequestsView() {
     }
 
     await loadBuyRequests();
+    updateMarketplaceRoute({ view: 'buy-requests' });
 }
 
 function closeBuyRequestsView() {
     el.buyRequestsOverlay?.classList.add('hidden');
     document.body.style.overflow = 'auto';
+    if (getRouteView() === 'buy-requests') {
+        updateMarketplaceRoute({ view: null });
+    }
 }
 
 function resetChatComposer() {
@@ -2239,6 +2409,9 @@ function subscribeToChatMessages(chatId) {
 async function selectChat(chat) {
     activeChatId = chat.id;
     activeChatData = chat;
+    if (getRouteView() === 'chats') {
+        updateMarketplaceRoute({ chat: chat.id });
+    }
     updateChatHeader(chat);
     if (el.chatInput) el.chatInput.disabled = false;
     if (el.chatSendBtn) el.chatSendBtn.disabled = false;
@@ -2346,6 +2519,10 @@ async function openChatsView(chatIdToOpen) {
             selectChat({ id: chatDoc.id, ...chatDoc.data() });
         }
     }
+    updateMarketplaceRoute({
+        view: 'chats',
+        chat: chatIdToOpen || activeChatId || null
+    });
 }
 
 function closeChatsView() {
@@ -2365,6 +2542,9 @@ function closeChatsView() {
     }
     resetChatComposer();
     createIcons();
+    if (getRouteView() === 'chats') {
+        updateMarketplaceRoute({ view: null, chat: null });
+    }
 }
 
 function resetDepartmentCheckoutForm() {
@@ -2576,6 +2756,7 @@ async function openDepartmentOrdersView() {
     }
 
     await subscribeToBuyerOrders();
+    updateMarketplaceRoute({ view: 'orders' });
 }
 
 function closeDepartmentOrdersView() {
@@ -2585,6 +2766,9 @@ function closeDepartmentOrdersView() {
     }
     el.departmentOrdersOverlay?.classList.add('hidden');
     document.body.style.overflow = 'auto';
+    if (getRouteView() === 'orders') {
+        updateMarketplaceRoute({ view: null });
+    }
 }
 
 async function cancelDepartmentOrder(orderId, sourceCollection = 'Orders') {
@@ -3192,6 +3376,7 @@ function handleCategoryClick(event) {
         : 'dept-count text-[10px] bg-primary/10 px-2 py-0.5 rounded-md text-primary font-bold';
 
     applyFilters();
+    syncBrowseRoute();
 }
 
 function previewProfileImage() {
@@ -3356,6 +3541,7 @@ auth.onAuthStateChanged(async (user) => {
 
     await updateFavoriteCount(user.uid);
     await initMarketplace();
+    await applyMarketplaceRouteFromUrl();
 });
 
 document.addEventListener('DOMContentLoaded', () => {
@@ -3397,15 +3583,21 @@ document.addEventListener('DOMContentLoaded', () => {
         browseMode = 'marketplace';
         activeCategory = 'all';
         applyFilters();
+        syncBrowseRoute();
     });
     el.browseModeDepartmentsBtn?.addEventListener('click', () => {
         browseMode = 'departments';
         activeCategory = 'all';
         applyFilters();
+        syncBrowseRoute();
     });
 
     document.querySelectorAll('.category-item').forEach((item) => {
         item.addEventListener('click', handleCategoryClick);
+    });
+
+    window.addEventListener('popstate', async () => {
+        await applyMarketplaceRouteFromUrl();
     });
 
     el.profileTrigger?.addEventListener('click', (event) => {
@@ -3538,6 +3730,7 @@ document.addEventListener('DOMContentLoaded', () => {
 
     updateListingDepartmentIndicator();
     setReviewRating(0);
+    applyMarketplaceRouteFromUrl();
 });
 
 window.toggleAuthMode = toggleAuthMode;
